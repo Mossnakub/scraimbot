@@ -1,0 +1,358 @@
+local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/xHeptc/Kavo-UI-Library/main/source.lua"))()
+local Window = Library.CreateLib("MOS PRIVATE SERVER", "BloodTheme")
+
+-- ================= SERVICES & GLOBALS =================
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Lighting = game:GetService("Lighting")
+local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+
+-- Global Settings
+local AimbotEnabled = false
+local WallCheckEnabled = true
+local TargetPart = "Head"
+local Smoothness = 0.1
+local DropCompensation = 0.02
+
+-- World Settings
+local AlwaysDayEnabled = false
+
+-- ESP Settings
+local ESPEnabled = false
+local ESPTextEnabled = false
+local OutlineColor = Color3.fromRGB(255, 0, 0)
+local OutlineTransparency = 0 
+
+local FOVSettings = {
+    Enabled = true,
+    Radius = 150,
+    Thickness = 2,
+    Color = Color3.fromRGB(255, 255, 255),
+    Transparency = 0.7
+}
+
+-- ระบบป้องกัน Drawing API (ตัวรันฟรีบางตัวไม่รองรับ)
+local FOVCircle
+local hasDrawingAPI = pcall(function()
+    FOVCircle = Drawing.new("Circle")
+    FOVCircle.Visible = FOVSettings.Enabled
+    FOVCircle.Thickness = FOVSettings.Thickness
+    FOVCircle.Color = FOVSettings.Color
+    FOVCircle.Transparency = FOVSettings.Transparency
+    FOVCircle.Radius = FOVSettings.Radius
+    FOVCircle.Filled = false
+end)
+
+-- ================= FUNCTIONS =================
+
+-- === ESP Functions ===
+local function applyESP(player)
+    if player == LocalPlayer then return end
+    
+    local function setupESP(character)
+        pcall(function()
+            -- 1. Setup Outline
+            local oldHighlight = character:FindFirstChild("MOS_OUTLINE")
+            if oldHighlight then oldHighlight:Destroy() end
+            
+            local highlight = Instance.new("Highlight")
+            highlight.Name = "MOS_OUTLINE"
+            highlight.Parent = character
+            highlight.FillTransparency = 1 
+            highlight.OutlineColor = OutlineColor
+            highlight.OutlineTransparency = ESPEnabled and OutlineTransparency or 1
+            highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+
+            -- 2. Setup Name & Distance Text
+            local oldText = character:FindFirstChild("MOS_TEXT")
+            if oldText then oldText:Destroy() end
+
+            local bg = Instance.new("BillboardGui")
+            bg.Name = "MOS_TEXT"
+            bg.Parent = character
+            bg.Adornee = character:WaitForChild("Head", 3)
+            if not bg.Adornee then bg.Adornee = character.PrimaryPart end
+            bg.Size = UDim2.new(0, 200, 0, 50)
+            bg.StudsOffset = Vector3.new(0, 2.5, 0)
+            bg.AlwaysOnTop = true
+            bg.Enabled = ESPTextEnabled
+
+            local label = Instance.new("TextLabel")
+            label.Parent = bg
+            label.Size = UDim2.new(1, 0, 1, 0)
+            label.BackgroundTransparency = 1
+            label.TextColor3 = OutlineColor
+            label.TextStrokeTransparency = 0
+            label.Font = Enum.Font.Code
+            label.TextSize = 14
+            label.Text = player.Name
+        end)
+    end
+    
+    if player.Character then setupESP(player.Character) end
+    player.CharacterAdded:Connect(setupESP)
+end
+
+local function updateESPVisuals()
+    for _, player in pairs(Players:GetPlayers()) do
+        if player.Character then
+            pcall(function()
+                if player.Character:FindFirstChild("MOS_OUTLINE") then
+                    local h = player.Character.MOS_OUTLINE
+                    h.OutlineColor = OutlineColor
+                    h.OutlineTransparency = ESPEnabled and OutlineTransparency or 1
+                end
+                if player.Character:FindFirstChild("MOS_TEXT") then
+                    player.Character.MOS_TEXT.Enabled = ESPTextEnabled
+                    player.Character.MOS_TEXT.TextLabel.TextColor3 = OutlineColor
+                end
+            end)
+        end
+    end
+end
+
+for _, player in pairs(Players:GetPlayers()) do applyESP(player) end
+Players.PlayerAdded:Connect(applyESP)
+
+-- === Wall Check Function ===
+local function isVisible(targetCharacter)
+    local targetPart = targetCharacter:FindFirstChild(TargetPart) or targetCharacter.PrimaryPart
+    if not targetPart then return false end
+    
+    local origin = Camera.CFrame.Position
+    local direction = (targetPart.Position - origin)
+    
+    local raycastParams = RaycastParams.new()
+    raycastParams.FilterDescendantsInstances = {LocalPlayer.Character, Camera}
+    raycastParams.FilterType = Enum.RaycastFilterType.Exclude
+    raycastParams.IgnoreWater = true
+    
+    local result = workspace:Raycast(origin, direction, raycastParams)
+    
+    if result then
+        if result.Instance:IsDescendantOf(targetCharacter) then return true end
+        return false 
+    end
+    return true 
+end
+
+-- === Aimbot Function (Optimized) ===
+local function getClosestPlayer()
+    local closestPlayer = nil
+    local shortestDistance = math.huge
+    local mousePos = UserInputService:GetMouseLocation()
+
+    for _, player in pairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer and (player.Team == nil or player.Team ~= LocalPlayer.Team) and player.Character and player.Character:FindFirstChild("Humanoid") then
+            if player.Character.Humanoid.Health > 0 and player.Character:FindFirstChild(TargetPart) then
+                
+                -- เช็คระยะห่างบนหน้าจอก่อน (กินสเปคน้อยสุด)
+                local pos, onScreen = Camera:WorldToViewportPoint(player.Character[TargetPart].Position)
+                if onScreen then
+                    local distanceToMouse = (Vector2.new(pos.X, pos.Y) - mousePos).Magnitude
+                    
+                    -- ถ้าอยู่ในวง FOV และใกล้เมาส์ที่สุด
+                    if distanceToMouse < FOVSettings.Radius and distanceToMouse < shortestDistance then
+                        
+                        -- ค่อยเช็คกำแพงเป็นอย่างสุดท้าย
+                        if not WallCheckEnabled or isVisible(player.Character) then
+                            closestPlayer = player
+                            shortestDistance = distanceToMouse
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return closestPlayer
+end
+
+-- ================= TABS & UI =================
+
+-- [TAB 1: COMBAT]
+local CombatTab = Window:NewTab("Combat")
+local AimSection = CombatTab:NewSection("Aimbot Settings")
+
+AimSection:NewToggle("Enable Aimbot", "Locks camera onto target", function(state) AimbotEnabled = state end)
+AimSection:NewToggle("Wall Check", "Only lock on visible targets", function(state) WallCheckEnabled = state end)
+AimSection:NewSlider("Smoothness", "Lower = Smoother", 100, 1, function(s) Smoothness = s / 100 end)
+AimSection:NewDropdown("Target Part", "Select where to lock", {"Head", "Torso", "UpperTorso", "HumanoidRootPart", "LowerTorso"}, function(current) TargetPart = current end)
+AimSection:NewSlider("Drop Compensation", "Adjust Bullet Drop (0 = No Drop)", 100, 20, function(s) 
+    DropCompensation = s / 1000 
+end)
+
+local WeaponSection = CombatTab:NewSection("Weapon Mods (Generic)")
+WeaponSection:NewButton("Apply No Recoil / No Spread", "Attempts to remove gun recoil", function()
+    local function disableRecoil(tool)
+        for _, v in pairs(tool:GetDescendants()) do
+            if v:IsA("ModuleScript") or v:IsA("ValueBase") then
+                pcall(function()
+                    local env = require(v)
+                    if type(env) == "table" then
+                        local targets = {"Recoil", "MaxRecoil", "Spread", "MaxSpread", "Kickback", "CamShake"}
+                        for _, name in pairs(targets) do
+                            if env[name] then
+                                if type(env[name]) == "number" then env[name] = 0
+                                elseif type(env[name]) == "Vector3" then env[name] = Vector3.new(0,0,0) end
+                            end
+                        end
+                    end
+                end)
+            end
+        end
+    end
+    pcall(function()
+        if LocalPlayer.Character then
+            for _, tool in pairs(LocalPlayer.Character:GetChildren()) do
+                if tool:IsA("Tool") then disableRecoil(tool) end
+            end
+        end
+        for _, tool in pairs(LocalPlayer.Backpack:GetChildren()) do
+            if tool:IsA("Tool") then disableRecoil(tool) end
+        end
+    end)
+end)
+
+local ESPSection = CombatTab:NewSection("Visuals (ESP)")
+ESPSection:NewToggle("Enable Thick Outline", "Show character borders", function(state)
+    ESPEnabled = state
+    updateESPVisuals()
+end)
+ESPSection:NewToggle("Show Name & Distance", "Display info above players", function(state)
+    ESPTextEnabled = state
+    updateESPVisuals()
+end)
+ESPSection:NewColorPicker("ESP Color", "Change the outline and text color", Color3.fromRGB(255, 0, 0), function(color)
+    OutlineColor = color
+    updateESPVisuals()
+end)
+
+local VisualSection = CombatTab:NewSection("Visuals (FOV)")
+if hasDrawingAPI then
+    VisualSection:NewToggle("Show FOV Circle", "Toggle visibility", function(state) FOVCircle.Visible = state end)
+    VisualSection:NewSlider("FOV Radius", "Adjust size", 500, 50, function(s)
+        FOVSettings.Radius = s
+        FOVCircle.Radius = s
+    end)
+else
+    VisualSection:NewLabel("⚠️ Your Executor doesn't support FOV Circle")
+end
+
+-- [TAB 2: MOVEMENT]
+local MovementTab = Window:NewTab("Movement")
+local MoveSection = MovementTab:NewSection("Player Mods")
+MoveSection:NewSlider("WalkSpeed", "Default is 16", 250, 16, function(s)
+    pcall(function() LocalPlayer.Character.Humanoid.WalkSpeed = s end)
+end)
+MoveSection:NewSlider("JumpPower", "Default is 50", 250, 50, function(s)
+    pcall(function() LocalPlayer.Character.Humanoid.JumpPower = s end)
+end)
+
+-- [TAB 3: SETTINGS]
+local SettingsTab = Window:NewTab("Settings")
+
+-- เพิ่มหมวด World สำหรับเปิดกลางวันตลอดเวลา
+local WorldSection = SettingsTab:NewSection("World")
+WorldSection:NewToggle("Always Day", "Forces daytime", function(state)
+    AlwaysDayEnabled = state
+end)
+
+local ThemeSection = SettingsTab:NewSection("UI Theme")
+local presetThemes = {
+    BloodTheme = { SchemeColor = Color3.fromRGB(227, 27, 27), Background = Color3.fromRGB(14, 14, 14), Header = Color3.fromRGB(5, 5, 5), TextColor = Color3.fromRGB(255, 255, 255), ElementColor = Color3.fromRGB(20, 20, 20) },
+    DarkTheme = { SchemeColor = Color3.fromRGB(64, 64, 64), Background = Color3.fromRGB(0, 0, 0), Header = Color3.fromRGB(0, 0, 0), TextColor = Color3.fromRGB(255, 255, 255), ElementColor = Color3.fromRGB(20, 20, 20) },
+    Ocean = { SchemeColor = Color3.fromRGB(86, 76, 251), Background = Color3.fromRGB(26, 32, 58), Header = Color3.fromRGB(38, 45, 71), TextColor = Color3.fromRGB(200, 200, 200), ElementColor = Color3.fromRGB(38, 45, 71) },
+    MidnightState = { SchemeColor = Color3.fromRGB(26, 189, 156), Background = Color3.fromRGB(44, 62, 80), Header = Color3.fromRGB(52, 73, 94), TextColor = Color3.fromRGB(255, 255, 255), ElementColor = Color3.fromRGB(52, 73, 94) },
+    GrapeTheme = { SchemeColor = Color3.fromRGB(166, 71, 214), Background = Color3.fromRGB(40, 35, 45), Header = Color3.fromRGB(25, 20, 30), TextColor = Color3.fromRGB(255, 255, 255), ElementColor = Color3.fromRGB(50, 45, 55) }
+}
+ThemeSection:NewDropdown("Select UI Theme", "Choose a built-in theme", {"BloodTheme", "Ocean", "DarkTheme", "MidnightState", "GrapeTheme"}, function(selected)
+    if presetThemes[selected] then
+        for prop, color in pairs(presetThemes[selected]) do Library:ChangeColor(prop, color) end
+    end
+end)
+
+local PerfSection = SettingsTab:NewSection("Performance")
+PerfSection:NewButton("Boost FPS", "Deletes textures for better FPS", function()
+    pcall(function()
+        local l = game.Lighting
+        l.GlobalShadows = false
+        l.FogEnd = 9e9
+        
+        for _, v in pairs(workspace:GetDescendants()) do
+            if not v:IsDescendantOf(Camera) and not (LocalPlayer.Character and v:IsDescendantOf(LocalPlayer.Character)) then
+                if v:IsA("Part") or v:IsA("Union") or v:IsA("MeshPart") then
+                    v.Material = Enum.Material.Plastic
+                    v.Reflectance = 0
+                elseif v:IsA("Decal") or v:IsA("Texture") then
+                    v:Destroy()
+                end
+            end
+        end
+    end)
+end)
+
+local UISettings = SettingsTab:NewSection("UI Controls")
+UISettings:NewKeybind("Toggle UI Key", "Key to hide/show menu", Enum.KeyCode.RightControl, function()
+    Library:ToggleUI()
+end)
+
+-- ================= MAIN LOOPS =================
+
+-- [Loop 1: ประมวลผลสิ่งที่ต้องทำทุกเฟรมเรต (Aimbot & FOV & Always Day)]
+RunService.RenderStepped:Connect(function()
+    pcall(function()
+        -- ล็อคเวลาให้เป็นกลางวันเสมอ
+        if AlwaysDayEnabled then
+            Lighting.ClockTime = 14 -- เวลาบ่าย 2 โมง (สว่างชัดเจน)
+        end
+
+        -- อัปเดตตำแหน่ง FOV ตามเมาส์
+        if hasDrawingAPI and FOVCircle then
+            FOVCircle.Position = UserInputService:GetMouseLocation()
+        end
+        
+        -- Aimbot Logic
+        if AimbotEnabled and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("Humanoid") and LocalPlayer.Character.Humanoid.Health > 0 then
+            local target = getClosestPlayer()
+            if target and target.Character and target.Character:FindFirstChild(TargetPart) then
+                local targetPos = target.Character[TargetPart].Position
+                
+                -- คำนวณระยะห่างระหว่างเรากับเป้าหมาย
+                local distance = (Camera.CFrame.Position - targetPos).Magnitude
+                local finalPos = targetPos
+                
+                -- ถ้าระยะห่างมากกว่า 50 จะเริ่มเล็งเผื่อสูงขึ้น (ชดเชยกระสุนย้อย)
+                if distance > 50 then
+                    local dropOffset = Vector3.new(0, (distance - 50) * DropCompensation, 0)
+                    finalPos = targetPos + dropOffset
+                end
+                
+                local lookAtCFrame = CFrame.lookAt(Camera.CFrame.Position, finalPos)
+                Camera.CFrame = Camera.CFrame:Lerp(lookAtCFrame, Smoothness)
+            end
+        end
+    end)
+end)
+
+-- [Loop 2: ประมวลผลสิ่งที่หน่วงเครื่อง โดยสั่งให้ทำแค่ 5 ครั้งต่อวินาที (ลดภาระ ESP)]
+task.spawn(function()
+    while task.wait(0.2) do
+        pcall(function()
+            if ESPTextEnabled and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart") then
+                local myPos = LocalPlayer.Character.HumanoidRootPart.Position
+                for _, player in pairs(Players:GetPlayers()) do
+                    if player ~= LocalPlayer and player.Character and player.Character:FindFirstChild("HumanoidRootPart") then
+                        local textUI = player.Character:FindFirstChild("MOS_TEXT")
+                        if textUI and textUI.Enabled then
+                            local targetPos = player.Character.HumanoidRootPart.Position
+                            local dist = math.floor((myPos - targetPos).Magnitude)
+                            textUI.TextLabel.Text = player.Name .. " [" .. dist .. "m]"
+                        end
+                    end
+                end
+            end
+        end)
+    end
+end)
